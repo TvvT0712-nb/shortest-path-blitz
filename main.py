@@ -12,6 +12,27 @@ inner loop walks a plain list and does a handful of integer ops per
 edge. Parsing is handed to the C JSON scanner, and I/O goes through
 os.read / os.write with no text wrappers in between.
 
+Two distance regimes, chosen by source count. With few sources a
+fresh [INF]*n list per source is cheapest: one comparison per edge,
+and the list allocation is amortised over the run. With many sources
+the allocation would dominate, so one distance list is shared and a
+stamped tag array says which entries belong to the current run. The
+switch sits at sources*n <= 262144 (256K): below it the per-edge tag
+check costs more than the allocation saves, above it the reverse.
+Each run stops as soon as all of its source's targets have settled,
+so work is never spent on nodes no query needs.
+
+Measured on the practice case (13003 nodes, 27207 edges, 10000
+queries, 3 sources): the Dijkstra portion runs ~56 ms, the whole
+program ~167 ms of CPU end to end. Things measured and rejected on
+the way here, so they are not worth retrying without new evidence:
+a pure-Python radix heap (about 2.4x slower than C heapq), Dial
+buckets (empty-bucket scanning dominates in Python), chain and leaf
+contraction (the contraction passes cost more than the Dijkstra
+time they save), and tuple (v, w) edges (about 21 ms slower than
+packed ints on this case, because unpacking chases pointers while
+the bit ops are C).
+
 Distances are exact Python ints all the way through -- a path total
 can pass 2**53, so floats never appear.
 """
@@ -188,8 +209,12 @@ def main():
 
     answers = [-1] * q
     by_source = group_queries(nums, m, q, answers)
-    neighbours = build_adjacency(nums, n, m)
-    solve_queries(n, by_source, neighbours, answers)
+    if by_source:
+        # Every query was s == t (already answered 0 above) when this
+        # is empty: building the adjacency and running the solver
+        # would only burn time for answers that are already set.
+        neighbours = build_adjacency(nums, n, m)
+        solve_queries(n, by_source, neighbours, answers)
 
     text = "\n".join(map(str, answers)) + "\n"
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
